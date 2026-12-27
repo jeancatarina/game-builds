@@ -1,5 +1,5 @@
 name: build
-run-name: ${{ inputs.game }} ${{ inputs.sha }}
+run-name: ${{ inputs.game }} ${{ inputs.sha }}${{ inputs.base && format(' against {0}', inputs.base) || '' }}
 
 # Builds and tries a private project. This page is public, so nothing of the project may show up here:
 #  - only a person with write access starts it, by hand or by command, and only from main;
@@ -13,11 +13,12 @@ on:
     inputs:
       game: { description: "Name of the environment", required: true, type: string }
       sha: { description: "Commit (40 hex digits)", required: true, type: string }
+      base: { description: "Another commit of the same project, to measure both on one machine", required: false, type: string, default: "" }
 
 permissions: {}
 
 concurrency:
-  group: ${{ inputs.game }}-${{ inputs.sha }}
+  group: ${{ inputs.game }}-${{ inputs.sha }}-${{ inputs.base }}
   cancel-in-progress: false
 
 defaults: { run: { shell: bash } }
@@ -41,7 +42,10 @@ jobs:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           REPO: ${{ secrets.REPO }}
           SHA: ${{ inputs.sha }}
-        run: here/scripts/fetch.sh source "$SHA"
+          BASE: ${{ inputs.base }}
+        run: |
+          here/scripts/fetch.sh source "$SHA"
+          if [ -n "$BASE" ]; then here/scripts/fetch.sh base "$BASE"; fi
       - name: Recipe
         id: plan
         env: { LENT: "${{ secrets.RECIPE }}" }
@@ -55,7 +59,7 @@ jobs:
           echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
           if [ -f recipe/last.sh ]; then echo "last=yes" >> "$GITHUB_OUTPUT"; fi
       - name: Build
-        env: { OUT: "${{ github.workspace }}/out", RECIPE: "${{ github.workspace }}/recipe", COMMIT: "${{ inputs.sha }}" }
+        env: { OUT: "${{ github.workspace }}/out", RECIPE: "${{ github.workspace }}/recipe", COMMIT: "${{ inputs.sha }}", BASE: "${{ inputs.base && format('{0}/base', github.workspace) || '' }}", BASE_COMMIT: "${{ inputs.base }}" }
         run: here/scripts/lane.sh source "$RECIPE/build.sh"
       - name: Seal
         if: ${{ always() }}
