@@ -10,4 +10,4 @@ esac
 cd "$RUNNER_TEMP"
 curl -fsSL --retry 5 --retry-all-errors -o "$f" "https://github.com/FiloSottile/age/releases/download/$v/$f"
 if command -v sha256sum > /dev/null; then sha256sum "$f"; else shasum -a 256 "$f"; fi | grep -q "^\\\\\?$s " || { echo "::error::the sum of the sealing program is wrong"; exit 1; }
-case "$f" in *.zip) unzip -q -o "$f" ;; *) tar -xzf "$f" ;; esac
+case "$f" in *.zip) 7z x -y -bso0 "$f" ;; *) tar -xzf "$f" ;; esac
