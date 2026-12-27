@@ -1,0 +1,121 @@
+name: build
+run-name: ${{ inputs.game }} ${{ inputs.sha }}
+
+# Builds and tries a private project. This page is public, so nothing of the project may show up here:
+#  - only a person with write access starts it, by hand or by command, and only from main;
+#  - each project has an environment of its own with the key that reads it (read only, one repository);
+#  - what its scripts say goes to a file, and every file leaves sealed (age). Here one sees the time and the end;
+#  - no cache: anybody who opens a pull request could read it.
+# The project keeps its recipe in `builds/`: build.sh, then linux-N.sh, windows-N.sh and mac-N.sh side by side, then last.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      game: { description: "Name of the environment", required: true, type: string }
+      sha: { description: "Commit (40 hex digits)", required: true, type: string }
+
+permissions: {}
+
+concurrency:
+  group: ${{ inputs.game }}-${{ inputs.sha }}
+  cancel-in-progress: false
+
+defaults: { run: { shell: bash } }
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: { name: "${{ inputs.game }}", deployment: false }
+    permissions: { contents: read }
+    outputs:
+      lanes: ${{ steps.plan.outputs.lanes }}
+      last: ${{ steps.plan.outputs.last }}
+    steps:
+      - &tools
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { path: here, persist-credentials: false }
+      - run: here/scripts/tools.sh
+      - name: Bring the commit
+        env:
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          REPO: ${{ secrets.REPO }}
+          SHA: ${{ inputs.sha }}
+        run: here/scripts/fetch.sh source "$SHA"
+      - name: Plan
+        id: plan
+        run: |
+          set -euo pipefail
+          test -f source/builds/build.sh
+          # Only a system and a number may be seen from outside.
+          lanes="$(cd source/builds && ls | grep -E '^(linux|windows|mac)-[0-9]{1,2}\.sh$' | sed 's/\.sh$//' | jq -R . | jq -cs .)"
+          echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
+          if [ -f source/builds/last.sh ]; then echo "last=yes" >> "$GITHUB_OUTPUT"; fi
+      - name: Build
+        env: { OUT: "${{ github.workspace }}/out", COMMIT: "${{ inputs.sha }}" }
+        run: here/scripts/lane.sh source builds/build.sh
+      - name: Seal
+        if: ${{ always() }}
+        env: { SHA: "${{ inputs.sha }}" }
+        run: |
+          set -euo pipefail
+          mkdir -p out && printf '%s\n' "$SHA" > out/commit.txt
+          if [ -d source/builds ]; then cp -R source/builds out/recipe; fi
+          here/scripts/seal.sh out sealed/build.age
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() }}
+        with: { name: build, path: sealed/build.age, retention-days: 3, compression-level: 0, if-no-files-found: error }
+
+  lane:
+    needs: build
+    if: ${{ needs.build.outputs.lanes != '[]' }}
+    name: ${{ matrix.lane }}
+    strategy:
+      fail-fast: false
+      matrix: { lane: "${{ fromJSON(needs.build.outputs.lanes) }}" }
+    runs-on: ${{ startsWith(matrix.lane, 'windows') && 'windows-latest' || startsWith(matrix.lane, 'mac') && 'macos-15' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    environment: { name: "${{ inputs.game }}", deployment: false }
+    permissions: { contents: read }
+    steps:
+      - *tools
+      - run: here/scripts/tools.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: build, path: sealed }
+      - name: Open
+        env: { SEAL_KEY: "${{ secrets.SEAL_KEY }}" }
+        run: here/scripts/open.sh sealed/build.age in
+      - name: Try
+        env: { IN: "${{ github.workspace }}/in", OUT: "${{ github.workspace }}/out", LANE: "${{ matrix.lane }}" }
+        run: mkdir -p work && here/scripts/lane.sh work "$IN/recipe/$LANE.sh"
+      - name: Seal
+        if: ${{ always() }}
+        env: { LANE: "${{ matrix.lane }}" }
+        run: here/scripts/seal.sh out "sealed-out/$LANE.age"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() }}
+        with: { name: "${{ matrix.lane }}", path: "sealed-out/${{ matrix.lane }}.age", retention-days: 3, compression-level: 0, if-no-files-found: error }
+
+  last:
+    needs: [build, lane]
+    if: ${{ needs.build.outputs.last == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: { name: "${{ inputs.game }}", deployment: false }
+    permissions: { contents: read }
+    steps:
+      - *tools
+      - run: here/scripts/tools.sh
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { path: sealed, merge-multiple: true }
+      - name: Open
+        env: { SEAL_KEY: "${{ secrets.SEAL_KEY }}" }
+        run: for f in sealed/*.age; do n="$(basename "$f" .age)"; here/scripts/open.sh "$f" "in/$n"; done
+      - name: Compare
+        env: { IN: "${{ github.workspace }}/in", OUT: "${{ github.workspace }}/out" }
+        run: mkdir -p work && here/scripts/lane.sh work "$IN/build/recipe/last.sh"
+      - name: Seal
+        if: ${{ always() }}
+        run: here/scripts/seal.sh out sealed-out/last.age
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: ${{ always() }}
+        with: { name: last, path: sealed-out/last.age, retention-days: 3, compression-level: 0, if-no-files-found: error }
