@@ -7,6 +7,7 @@ run-name: ${{ inputs.game }} ${{ inputs.sha }}
 #  - what its scripts say goes to a file, and every file leaves sealed (age). Here one sees the time and the end;
 #  - no cache: anybody who opens a pull request could read it.
 # The project keeps its recipe in `builds/`: build.sh, then linux-N.sh, windows-N.sh and mac-N.sh side by side, then last.sh.
+# A commit older than its recipe borrows the one in the secret RECIPE of the environment (scripts/lend-recipe.sh).
 on:
   workflow_dispatch:
     inputs:
@@ -41,25 +42,28 @@ jobs:
           REPO: ${{ secrets.REPO }}
           SHA: ${{ inputs.sha }}
         run: here/scripts/fetch.sh source "$SHA"
-      - name: Plan
+      - name: Recipe
         id: plan
+        env: { LENT: "${{ secrets.RECIPE }}" }
         run: |
           set -euo pipefail
-          test -f source/builds/build.sh
+          mkdir recipe
+          if [ -d source/builds ]; then cp -R source/builds/. recipe/; else printf '%s' "$LENT" | base64 -d | tar -C recipe -xzf - 2> /dev/null; fi
+          test -f recipe/build.sh
           # Only a system and a number may be seen from outside.
-          lanes="$(cd source/builds && ls | grep -E '^(linux|windows|mac)-[0-9]{1,2}\.sh$' | sed 's/\.sh$//' | jq -R . | jq -cs .)"
+          lanes="$(cd recipe && ls | { grep -E '^(linux|windows|mac)-[0-9]{1,2}\.sh$' || true; } | sed 's/\.sh$//' | jq -R . | jq -cs .)"
           echo "lanes=$lanes" >> "$GITHUB_OUTPUT"
-          if [ -f source/builds/last.sh ]; then echo "last=yes" >> "$GITHUB_OUTPUT"; fi
+          if [ -f recipe/last.sh ]; then echo "last=yes" >> "$GITHUB_OUTPUT"; fi
       - name: Build
-        env: { OUT: "${{ github.workspace }}/out", COMMIT: "${{ inputs.sha }}" }
-        run: here/scripts/lane.sh source builds/build.sh
+        env: { OUT: "${{ github.workspace }}/out", RECIPE: "${{ github.workspace }}/recipe", COMMIT: "${{ inputs.sha }}" }
+        run: here/scripts/lane.sh source "$RECIPE/build.sh"
       - name: Seal
         if: ${{ always() }}
         env: { SHA: "${{ inputs.sha }}" }
         run: |
           set -euo pipefail
           mkdir -p out && printf '%s\n' "$SHA" > out/commit.txt
-          if [ -d source/builds ]; then cp -R source/builds out/recipe; fi
+          if [ -d recipe ]; then cp -R recipe out/recipe; fi
           here/scripts/seal.sh out sealed/build.age
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: ${{ always() }}
