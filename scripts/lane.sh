@@ -8,6 +8,7 @@ if command -v cygpath > /dev/null; then export OUT="$(cygpath -u "$OUT")" IN="$(
 mkdir -p "$OUT"
 start=$SECONDS code=0
 for v in $(compgen -e | grep -E '^(GITHUB|ACTIONS)_'); do unset "$v"; done
-bash "$2" > "$OUT/log.txt" 2>&1 < /dev/null || code=$?
+# When each line of the script began goes to times.txt: it says where the time went.
+PS4='$SECONDS s: ' BASH_XTRACEFD=9 bash -x "$2" > "$OUT/log.txt" 2>&1 < /dev/null 9> "$OUT/times.txt" || code=$?
 echo "ended with $code after $((SECONDS - start)) s"
 exit "$code"
